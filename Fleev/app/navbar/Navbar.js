@@ -8,18 +8,28 @@ export default function Navbar({ activeTab, onTabPress }) {
       <NavItem
         tabKey="Home"
         label="Start"
+        icon="home-variant-outline"
         active={activeTab === "Home"}
         onPress={onTabPress}
       />
       <NavItem
         tabKey="Tracker"
         label="Zyklus"
+        icon="calendar-month-outline"
         active={activeTab === "Tracker"}
+        onPress={onTabPress}
+      />
+      <NavItem
+        tabKey="Games"
+        label="Spiele"
+        icon="gamepad-variant-outline"
+        active={activeTab === "Games"}
         onPress={onTabPress}
       />
       <NavItem
         tabKey="Settings"
         label="Einstellungen"
+        icon="cog-outline"
         active={activeTab === "Settings"}
         onPress={onTabPress}
       />
@@ -30,13 +40,13 @@ export default function Navbar({ activeTab, onTabPress }) {
 const styles = StyleSheet.create({
   navbar: {
     flexDirection: "row",
-    justifyContent: "space-around",
     alignItems: "center",
     width: "100%",
-    paddingVertical: 20,
+    paddingVertical: 12,
     paddingHorizontal: 12,
     backgroundColor: Colors.SURFACE,
     borderTopWidth: 1,
     borderTopColor: Colors.BORDER,
+    gap: 6,
   },
 });

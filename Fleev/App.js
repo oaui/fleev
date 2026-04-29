@@ -1,13 +1,30 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Home from "./app/screens/Home";
+import Games from "./app/screens/Games";
 import Navbar from "./app/navbar/Navbar";
 import Settings from "./app/screens/Settings";
 import Tracker from "./app/screens/Tracker";
 import CycleSetup from "./app/content/onboarding/CycleSetup";
 import { Colors } from "./app/util/Colors";
 import { getCycleProjection } from "./app/util/cycleMath";
+import {
+  cancelCycleNotifications,
+  syncCycleNotifications,
+} from "./app/util/cycleNotifications";
+import {
+  authStateListener,
+  createPersonalProfile,
+  leaveSharedCycleRoom,
+  onValue,
+  personalCycleRef,
+  remove,
+  sharedCycleProfileRef,
+  syncUserRecord,
+  userRecordRef,
+  writeSharedCycleProfile,
+} from "./app/util/firebase";
 
 const STORAGE_KEY = "fleev.cycleProfile";
 
@@ -16,6 +33,11 @@ export default function App() {
   const [profile, setProfile] = useState(null);
   const [setupSkipped, setSetupSkipped] = useState(false);
   const [isLoadingProfile, setIsLoadingProfile] = useState(true);
+  const [firebaseUser, setFirebaseUser] = useState(null);
+  const [firebaseUserRecord, setFirebaseUserRecord] = useState(null);
+  const [syncTarget, setSyncTarget] = useState(null);
+  const [isFirebaseReady, setIsFirebaseReady] = useState(false);
+  const latestProfileRef = useRef(null);
 
   useEffect(() => {
     let mounted = true;
@@ -26,7 +48,9 @@ export default function App() {
           return;
         }
 
-        setProfile(storedProfile ? JSON.parse(storedProfile) : null);
+        const parsedProfile = storedProfile ? JSON.parse(storedProfile) : null;
+        latestProfileRef.current = parsedProfile;
+        setProfile(parsedProfile);
       })
       .catch(() => {
         if (mounted) {
@@ -44,33 +68,166 @@ export default function App() {
     };
   }, []);
 
-  const cycleProjection = profile ? getCycleProjection(profile, new Date()) : null;
+  useEffect(() => {
+    const unsubscribe = authStateListener((user) => {
+      setFirebaseUser(user);
+      setIsFirebaseReady(true);
+
+      if (!user) {
+        setFirebaseUserRecord(null);
+        setSyncTarget(null);
+        return;
+      }
+    });
+
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseUser?.uid) {
+      return undefined;
+    }
+
+    const userRef = userRecordRef(firebaseUser.uid);
+
+    const unsubscribe = onValue(userRef, async (snapshot) => {
+      const record = snapshot.exists() ? snapshot.val() : null;
+
+      if (!record) {
+        const nextRecord = {
+          uid: firebaseUser.uid,
+          email: firebaseUser.email ?? "",
+          displayName: firebaseUser.displayName ?? "",
+          sharedCycleCode: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+
+        await syncUserRecord(firebaseUser.uid, nextRecord);
+        setFirebaseUserRecord(nextRecord);
+        setSyncTarget({ type: "personal", key: firebaseUser.uid });
+        return;
+      }
+
+      setFirebaseUserRecord(record);
+      setSyncTarget(
+        record.sharedCycleCode
+          ? { type: "shared", key: record.sharedCycleCode }
+          : { type: "personal", key: firebaseUser.uid },
+      );
+    });
+
+    return unsubscribe;
+  }, [firebaseUser?.uid]);
+
+  useEffect(() => {
+    if (!profile) {
+      cancelCycleNotifications().catch(() => {});
+      return undefined;
+    }
+
+    syncCycleNotifications(profile).catch(() => {});
+
+    return () => {
+      cancelCycleNotifications().catch(() => {});
+    };
+  }, [
+    profile?.lastPeriodStart,
+    profile?.cycleLength,
+    profile?.periodLength,
+    profile?.variationDays,
+    profile?.manualDelayDays,
+  ]);
+
+  useEffect(() => {
+    if (!firebaseUser || !syncTarget) {
+      return undefined;
+    }
+
+    const dbRef =
+      syncTarget.type === "shared"
+        ? sharedCycleProfileRef(syncTarget.key)
+        : personalCycleRef(syncTarget.key);
+
+    const unsubscribe = onValue(dbRef, async (snapshot) => {
+      if (!snapshot.exists()) {
+        const localProfile = latestProfileRef.current;
+
+        if (syncTarget.type === "personal" && localProfile) {
+          await createPersonalProfile(firebaseUser.uid, localProfile);
+        }
+
+        return;
+      }
+
+      const remoteProfile = snapshot.val();
+      latestProfileRef.current = remoteProfile;
+      setProfile(remoteProfile);
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(remoteProfile));
+      setSetupSkipped(false);
+    });
+
+    return unsubscribe;
+  }, [firebaseUser?.uid, syncTarget?.type, syncTarget?.key]);
+
+  const cycleProjection = profile
+    ? getCycleProjection(profile, new Date())
+    : null;
+
+  const persistProfile = async (nextProfile) => {
+    const normalizedProfile = {
+      ...nextProfile,
+      updatedAt: new Date().toISOString(),
+    };
+
+    latestProfileRef.current = normalizedProfile;
+    setSetupSkipped(false);
+    setProfile(normalizedProfile);
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(normalizedProfile));
+
+    if (firebaseUser && syncTarget) {
+      if (syncTarget.type === "shared") {
+        await writeSharedCycleProfile(syncTarget.key, normalizedProfile);
+      } else {
+        await createPersonalProfile(firebaseUser.uid, normalizedProfile);
+      }
+    }
+  };
 
   const saveProfile = async (nextProfile) => {
-    setSetupSkipped(false);
-    setProfile(nextProfile);
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(nextProfile));
+    await persistProfile(nextProfile);
   };
 
   const updateProfile = async (nextPatch) => {
     const nextProfile = {
-      ...profile,
+      ...(latestProfileRef.current ?? profile ?? {}),
       ...nextPatch,
-      updatedAt: new Date().toISOString(),
     };
 
-    setProfile(nextProfile);
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(nextProfile));
+    await persistProfile(nextProfile);
   };
 
   const resetProfile = async () => {
     await AsyncStorage.removeItem(STORAGE_KEY);
+    latestProfileRef.current = null;
     setProfile(null);
     setSetupSkipped(false);
     setActiveTab("Home");
+
+    if (firebaseUser) {
+      if (syncTarget?.type === "shared") {
+        await leaveSharedCycleRoom(syncTarget.key, firebaseUser.uid);
+        await syncUserRecord(firebaseUser.uid, {
+          sharedCycleCode: null,
+        });
+        setSyncTarget(null);
+      } else {
+        await remove(personalCycleRef(firebaseUser.uid));
+      }
+    }
   };
 
-  if (isLoadingProfile) {
+  if (isLoadingProfile || !isFirebaseReady) {
     return (
       <View style={styles.loadingScreen}>
         <ActivityIndicator size="large" color={Colors.BUTTON.primaryActive} />
@@ -102,18 +259,29 @@ export default function App() {
             cycleProjection={cycleProjection}
           />
         );
+      case "Games":
+        return <Games />;
       case "Settings":
-        return <Settings
-          cycleProfile={profile}
-          onEditCycleSetup={resetProfile}
-          onUpdateCycleProfile={updateProfile}
-        />;
+        return (
+          <Settings
+            cycleProfile={profile}
+            onEditCycleSetup={resetProfile}
+            onUpdateCycleProfile={updateProfile}
+            firebaseUser={firebaseUser}
+            firebaseUserRecord={firebaseUserRecord}
+            syncTarget={syncTarget}
+          />
+        );
       case "Home":
       default:
-        return <Home
-          cycleProfile={profile}
-          cycleProjection={cycleProjection}
-        />;
+        return (
+          <Home
+            cycleProfile={profile}
+            cycleProjection={cycleProjection}
+            onOpenGames={() => setActiveTab("Games")}
+            onOpenSettings={() => setActiveTab("Settings")}
+          />
+        );
     }
   };
 
