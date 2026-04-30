@@ -91,6 +91,10 @@ export function sharedCycleMembersRef(code) {
   return ref(firebaseDb, `sharedCycles/${code}/members`);
 }
 
+export function sharedCycleMemberRef(code, uid) {
+  return ref(firebaseDb, `sharedCycles/${code}/members/${uid}`);
+}
+
 export async function readOnce(dbRef) {
   const snapshot = await get(dbRef);
   return snapshot.exists() ? snapshot.val() : null;
@@ -152,6 +156,7 @@ export async function createSharedCycleRoom(code, uid, profile, displayName) {
       [uid]: {
         displayName: displayName ?? "",
         joinedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       },
     },
   });
@@ -176,6 +181,7 @@ export async function joinSharedCycleRoom(code, uid, displayName) {
     [uid]: {
       displayName: displayName ?? "",
       joinedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
     },
   });
 

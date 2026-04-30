@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +10,14 @@ import {
   View,
 } from "react-native";
 import { Colors } from "../../util/Colors";
+import {
+  onValue,
+  sharedCycleMembersRef,
+} from "../../util/firebase";
+import {
+  registerGamePushTokenForRoom,
+  sendGameStartedNotifications,
+} from "../../util/gameNotifications";
 import {
   GAME_MODES,
   advanceTurn,
@@ -24,6 +33,14 @@ import {
 } from "./gameData";
 
 const STORAGE_KEY = "fleev.partyGameState";
+
+function formatRoomMembers(members) {
+  return Object.entries(members ?? {}).map(([uid, member]) => ({
+    uid,
+    displayName: member?.displayName || "Unbekannt",
+    expoPushToken: member?.expoPushToken ?? null,
+  }));
+}
 
 function ModeChip({ mode, active, onPress }) {
   return (
@@ -41,13 +58,20 @@ function ModeChip({ mode, active, onPress }) {
   );
 }
 
-export default function GameCenter() {
+export default function GameCenter({
+  firebaseUser,
+  firebaseUserRecord,
+  syncTarget,
+}) {
   const [playerOne, setPlayerOne] = useState("Person 1");
   const [playerTwo, setPlayerTwo] = useState("Person 2");
   const [mode, setMode] = useState("mix");
   const [session, setSession] = useState(null);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [answerDraft, setAnswerDraft] = useState("");
+  const [roomMembers, setRoomMembers] = useState([]);
+  const [selectedParticipantIds, setSelectedParticipantIds] = useState([]);
+  const [notificationStatus, setNotificationStatus] = useState("");
 
   useEffect(() => {
     let mounted = true;
@@ -103,18 +127,145 @@ export default function GameCenter() {
     setAnswerDraft(session?.answerText ?? "");
   }, [session?.cardIndex, session?.answerText]);
 
+  useEffect(() => {
+    if (syncTarget?.type !== "shared") {
+      setRoomMembers([]);
+      setSelectedParticipantIds([]);
+      return undefined;
+    }
+
+    const unsubscribe = onValue(
+      sharedCycleMembersRef(syncTarget.key),
+      (snapshot) => {
+        const members = snapshot.exists() ? formatRoomMembers(snapshot.val()) : [];
+        setRoomMembers(members);
+      },
+    );
+
+    return unsubscribe;
+  }, [syncTarget?.type, syncTarget?.key]);
+
+  useEffect(() => {
+    if (!firebaseUser || syncTarget?.type !== "shared") {
+      return;
+    }
+
+    registerGamePushTokenForRoom(
+      syncTarget.key,
+      firebaseUser,
+      firebaseUser.displayName ??
+        firebaseUserRecord?.displayName ??
+        firebaseUser.email ??
+        "",
+    ).catch(() => {});
+  }, [
+    firebaseUser?.uid,
+    firebaseUser?.displayName,
+    firebaseUser?.email,
+    firebaseUserRecord?.displayName,
+    syncTarget?.type,
+    syncTarget?.key,
+  ]);
+
+  useEffect(() => {
+    if (!roomMembers.length) {
+      return;
+    }
+
+    setSelectedParticipantIds((currentIds) => {
+      const validIds = roomMembers.map((member) => member.uid);
+      const existingIds = currentIds.filter((uid) => validIds.includes(uid));
+      const ids = existingIds.length ? existingIds : validIds;
+
+      if (firebaseUser?.uid && !ids.includes(firebaseUser.uid)) {
+        return [firebaseUser.uid, ...ids];
+      }
+
+      return ids;
+    });
+  }, [firebaseUser?.uid, roomMembers]);
+
   const currentCard = useMemo(() => getCurrentGameCard(session), [session]);
   const activePlayer = session ? getActivePlayerName(session) : playerOne;
   const otherPlayer = session ? getOtherPlayerName(session) : playerTwo;
+  const isSharedGameSetup = syncTarget?.type === "shared" && roomMembers.length > 0;
+  const selectedMembers = useMemo(
+    () =>
+      roomMembers.filter((member) =>
+        selectedParticipantIds.includes(member.uid),
+      ),
+    [roomMembers, selectedParticipantIds],
+  );
+  const modeLabel =
+    GAME_MODES.find((item) => item.key === mode)?.label ?? "Spiel";
+  const setupDescription = isSharedGameSetup
+    ? "Waehlt aus, wer aus eurem Raum mitspielen soll, und ob ihr gemischt spielen wollt oder nur Fragen, Fakten oder Mini-Aufgaben."
+    : "Tragt beide Namen ein und waehlt aus, ob ihr gemischt spielen wollt oder nur Fragen, Fakten oder Mini-Aufgaben.";
 
-  const startGame = () => {
+  const toggleParticipant = (uid) => {
+    if (uid === firebaseUser?.uid) {
+      return;
+    }
+
+    setSelectedParticipantIds((currentIds) =>
+      currentIds.includes(uid)
+        ? currentIds.filter((currentUid) => currentUid !== uid)
+        : [...currentIds, uid],
+    );
+  };
+
+  const startGame = async () => {
+    const playerNames = isSharedGameSetup
+      ? selectedMembers.map((member) => member.displayName)
+      : [playerOne, playerTwo];
+
+    if (playerNames.length < 2) {
+      Alert.alert(
+        "Zu wenige Teilnehmer",
+        "Bitte wähle mindestens zwei Personen für das Spiel aus.",
+      );
+      return;
+    }
+
     const nextSession = createGameSession({
-      players: [playerOne, playerTwo],
+      players: playerNames,
       mode,
     });
 
     setSession(nextSession);
     setAnswerDraft("");
+    setNotificationStatus("");
+
+    if (!isSharedGameSetup || !firebaseUser?.uid) {
+      return;
+    }
+
+    const initiatorName =
+      roomMembers.find((member) => member.uid === firebaseUser.uid)?.displayName ??
+      firebaseUser.displayName ??
+      firebaseUserRecord?.displayName ??
+      "Jemand";
+    const recipients = selectedMembers.filter(
+      (member) => member.uid !== firebaseUser.uid,
+    );
+
+    try {
+      const result = await sendGameStartedNotifications({
+        initiatorName,
+        gameModeLabel: modeLabel,
+        recipients,
+      });
+
+      setNotificationStatus(
+        result.sent
+          ? `${result.sent} Benachrichtigung(en) gesendet.`
+          : "Spiel gestartet. Für die ausgewählten Personen ist noch kein Push-Token gespeichert.",
+      );
+    } catch (error) {
+      setNotificationStatus(
+        error?.message ?? "Spiel gestartet, aber die Benachrichtigung ist fehlgeschlagen.",
+      );
+    }
   };
 
   const endGame = () => {
@@ -148,33 +299,71 @@ export default function GameCenter() {
       {!session ? (
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Spiel starten</Text>
-          <Text style={styles.sectionText}>
-            Tragt beide Namen ein und waehlt aus, ob ihr gemischt spielen wollt
-            oder nur Fragen, Fakten oder Mini-Aufgaben.
-          </Text>
+          <Text style={styles.sectionText}>{setupDescription}</Text>
 
-          <View style={styles.nameRow}>
-            <View style={styles.inputBlock}>
-              <Text style={styles.fieldLabel}>Person 1</Text>
-              <TextInput
-                value={playerOne}
-                onChangeText={setPlayerOne}
-                placeholder="Person 1"
-                placeholderTextColor={Colors.FONT.secondary}
-                style={styles.textInput}
-              />
+          {isSharedGameSetup ? (
+            <View style={styles.participantGrid}>
+              {roomMembers.map((member) => {
+                const isSelected = selectedParticipantIds.includes(member.uid);
+                const isCurrentUser = member.uid === firebaseUser?.uid;
+
+                return (
+                  <Pressable
+                    key={member.uid}
+                    onPress={() => toggleParticipant(member.uid)}
+                    style={[
+                      styles.participantChip,
+                      isSelected && styles.participantChipActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.participantName,
+                        isSelected && styles.participantNameActive,
+                      ]}
+                    >
+                      {member.displayName}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.participantMeta,
+                        isSelected && styles.participantMetaActive,
+                      ]}
+                    >
+                      {isCurrentUser
+                        ? "Du startest"
+                        : member.expoPushToken
+                          ? "Benachrichtigung bereit"
+                          : "Noch kein Push-Token"}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
-            <View style={styles.inputBlock}>
-              <Text style={styles.fieldLabel}>Person 2</Text>
-              <TextInput
-                value={playerTwo}
-                onChangeText={setPlayerTwo}
-                placeholder="Person 2"
-                placeholderTextColor={Colors.FONT.secondary}
-                style={styles.textInput}
-              />
+          ) : (
+            <View style={styles.nameRow}>
+              <View style={styles.inputBlock}>
+                <Text style={styles.fieldLabel}>Person 1</Text>
+                <TextInput
+                  value={playerOne}
+                  onChangeText={setPlayerOne}
+                  placeholder="Person 1"
+                  placeholderTextColor={Colors.FONT.secondary}
+                  style={styles.textInput}
+                />
+              </View>
+              <View style={styles.inputBlock}>
+                <Text style={styles.fieldLabel}>Person 2</Text>
+                <TextInput
+                  value={playerTwo}
+                  onChangeText={setPlayerTwo}
+                  placeholder="Person 2"
+                  placeholderTextColor={Colors.FONT.secondary}
+                  style={styles.textInput}
+                />
+              </View>
             </View>
-          </View>
+          )}
 
           <Text style={[styles.sectionTitle, styles.modeTitle]}>
             Spielmodus
@@ -193,6 +382,9 @@ export default function GameCenter() {
           <Pressable onPress={startGame} style={styles.primaryButton}>
             <Text style={styles.primaryButtonText}>Spiel starten</Text>
           </Pressable>
+          {notificationStatus ? (
+            <Text style={styles.notificationStatus}>{notificationStatus}</Text>
+          ) : null}
         </View>
       ) : (
         <>
@@ -205,16 +397,17 @@ export default function GameCenter() {
               Wechselt euch beim Lesen ab. Die Karte bleibt sichtbar, bis ihr
               sie beantwortet, aufdeckt oder weitergeht.
             </Text>
+            {notificationStatus ? (
+              <Text style={styles.notificationStatus}>{notificationStatus}</Text>
+            ) : null}
 
             <View style={styles.scoreRow}>
-              <View style={styles.scorePill}>
-                <Text style={styles.scoreName}>{session.players[0]}</Text>
-                <Text style={styles.scoreValue}>{session.score[0]}</Text>
-              </View>
-              <View style={styles.scorePill}>
-                <Text style={styles.scoreName}>{session.players[1]}</Text>
-                <Text style={styles.scoreValue}>{session.score[1]}</Text>
-              </View>
+              {session.players.map((player, index) => (
+                <View key={`${player}-${index}`} style={styles.scorePill}>
+                  <Text style={styles.scoreName}>{player}</Text>
+                  <Text style={styles.scoreValue}>{session.score[index] ?? 0}</Text>
+                </View>
+              ))}
             </View>
           </View>
 
@@ -387,6 +580,39 @@ const styles = StyleSheet.create({
     gap: 12,
     marginTop: 8,
   },
+  participantGrid: {
+    gap: 10,
+    marginTop: 8,
+    marginBottom: 12,
+  },
+  participantChip: {
+    borderRadius: 16,
+    padding: 14,
+    backgroundColor: Colors.BACKGROUND,
+    borderWidth: 1,
+    borderColor: Colors.BORDER,
+  },
+  participantChipActive: {
+    backgroundColor: Colors.BUTTON.primaryActive,
+    borderColor: Colors.BUTTON.primaryActive,
+  },
+  participantName: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: Colors.FONT.primary,
+    marginBottom: 4,
+  },
+  participantNameActive: {
+    color: Colors.BUTTON.textPrimaryActive,
+  },
+  participantMeta: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: Colors.FONT.secondary,
+  },
+  participantMetaActive: {
+    color: Colors.BUTTON.textPrimaryActive,
+  },
   inputBlock: {
     flex: 1,
   },
@@ -457,6 +683,13 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "800",
   },
+  notificationStatus: {
+    marginTop: 10,
+    fontSize: 13,
+    lineHeight: 18,
+    color: Colors.FONT.secondary,
+    textAlign: "center",
+  },
   secondaryButton: {
     minHeight: 50,
     alignItems: "center",
@@ -495,11 +728,12 @@ const styles = StyleSheet.create({
   },
   scoreRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 12,
     marginTop: 10,
   },
   scorePill: {
-    flex: 1,
+    width: "48%",
     padding: 14,
     borderRadius: 16,
     backgroundColor: Colors.BACKGROUND,

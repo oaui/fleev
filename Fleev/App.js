@@ -26,6 +26,7 @@ import {
   userRecordRef,
   writeSharedCycleProfile,
 } from "./app/util/firebase";
+import { registerGamePushTokenForRoom } from "./app/util/gameNotifications";
 
 const STORAGE_KEY = "fleev.cycleProfile";
 
@@ -138,6 +139,24 @@ export default function App() {
     profile?.periodLength,
     profile?.variationDays,
     profile?.manualDelayDays,
+  ]);
+
+  useEffect(() => {
+    if (!firebaseUser || syncTarget?.type !== "shared") {
+      return;
+    }
+
+    registerGamePushTokenForRoom(
+      syncTarget.key,
+      firebaseUser,
+      firebaseUser.displayName ?? firebaseUser.email ?? "",
+    ).catch(() => {});
+  }, [
+    firebaseUser?.uid,
+    firebaseUser?.displayName,
+    firebaseUser?.email,
+    syncTarget?.type,
+    syncTarget?.key,
   ]);
 
   useEffect(() => {
@@ -265,7 +284,13 @@ export default function App() {
           />
         );
       case "Games":
-        return <Games />;
+        return (
+          <Games
+            firebaseUser={firebaseUser}
+            firebaseUserRecord={firebaseUserRecord}
+            syncTarget={syncTarget}
+          />
+        );
       case "Settings":
         return (
           <Settings

@@ -194,17 +194,16 @@ export function normalizePlayerName(name, fallback) {
 }
 
 export function createGameSession({ players, mode }) {
-  const playerList = [
-    normalizePlayerName(players?.[0], "Person 1"),
-    normalizePlayerName(players?.[1], "Person 2"),
-  ];
+  const playerList = (players?.length ? players : ["Person 1", "Person 2"])
+    .map((player, index) => normalizePlayerName(player, `Person ${index + 1}`))
+    .filter(Boolean);
 
   return {
     players: playerList,
     mode,
     turnIndex: 0,
     round: 1,
-    score: [0, 0],
+    score: playerList.map(() => 0),
     deck: buildDeck(mode),
     cardIndex: 0,
     revealed: false,
