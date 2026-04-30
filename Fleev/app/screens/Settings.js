@@ -31,15 +31,21 @@ WebBrowser.maybeCompleteAuthSession();
 
 const GOOGLE_WEB_CLIENT_ID =
   "751134276148-mqlhs0hrg5ksplh5l0e4dr1lufnkdit3.apps.googleusercontent.com";
+const GOOGLE_ANDROID_CLIENT_ID = null;
 const GOOGLE_IOS_CLIENT_ID = null;
 
 function GoogleLoginButton() {
+  const googleConfig = {
+    webClientId: GOOGLE_WEB_CLIENT_ID,
+    selectAccount: true,
+    ...(GOOGLE_ANDROID_CLIENT_ID
+      ? { androidClientId: GOOGLE_ANDROID_CLIENT_ID }
+      : {}),
+    ...(GOOGLE_IOS_CLIENT_ID ? { iosClientId: GOOGLE_IOS_CLIENT_ID } : {}),
+  };
+
   const [googleRequest, googleResponse, promptGoogleSignIn] =
-    Google.useAuthRequest({
-      webClientId: GOOGLE_WEB_CLIENT_ID,
-      iosClientId: GOOGLE_IOS_CLIENT_ID,
-      selectAccount: true,
-    });
+    Google.useAuthRequest(googleConfig);
 
   useEffect(() => {
     const handleGoogleResponse = async () => {
@@ -125,7 +131,10 @@ export default function Settings({
   const [isBusy, setIsBusy] = useState(false);
   const scrollRef = useRef(null);
   const delayInputY = useRef(null);
-  const googleAuthAvailable = Platform.OS !== "ios" || Boolean(GOOGLE_IOS_CLIENT_ID);
+  const googleAuthAvailable =
+    Platform.OS === "web"
+      ? Boolean(GOOGLE_WEB_CLIENT_ID)
+      : Boolean(GOOGLE_ANDROID_CLIENT_ID && GOOGLE_IOS_CLIENT_ID);
 
   useEffect(() => {
     setDelayDays(`${cycleProfile?.manualDelayDays ?? 0}`);

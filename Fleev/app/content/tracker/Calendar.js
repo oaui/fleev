@@ -36,12 +36,6 @@ function addMonths(date, months) {
   return next;
 }
 
-function addYears(date, years) {
-  const next = normalizeDate(date);
-  next.setFullYear(next.getFullYear() + years);
-  return next;
-}
-
 function startOfMonth(date) {
   return new Date(date.getFullYear(), date.getMonth(), 1, 12);
 }
@@ -50,7 +44,7 @@ function endOfMonth(date) {
   return new Date(date.getFullYear(), date.getMonth() + 1, 0, 12);
 }
 
-function formatDate(date) {
+export function formatDate(date) {
   return `${MONTHS[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`;
 }
 
@@ -109,12 +103,63 @@ function buildMonthSections(startDate, endDate) {
   return sections;
 }
 
+export function getDayStatusLabel(dayState, isToday) {
+  if (!dayState) {
+    return isToday ? "Heute ohne Zyklusdaten" : "Kein Zyklusereignis";
+  }
+
+  if (dayState.type === "delayed") {
+    return dayState.isPredictedStart
+      ? "Verzögerter Periodenstart"
+      : "Periode verzögert";
+  }
+
+  if (dayState.isMenstruation) {
+    return "Menstruation";
+  }
+
+  if (dayState.isOvulation) {
+    return "Eisprung";
+  }
+
+  if (dayState.isFertile) {
+    return "Fruchtbare Tage";
+  }
+
+  return isToday ? "Heute" : "Kein Zyklusereignis";
+}
+
+export function getDayStatusDescription(dayState, day) {
+  if (!dayState) {
+    return `Für den ${formatDate(day)} ist kein Eintrag im Zyklus markiert.`;
+  }
+
+  if (dayState.type === "delayed") {
+    return `Die Periode ist aktuell um ${dayState.manualDelayDays} Tage verschoben.`;
+  }
+
+  if (dayState.isMenstruation) {
+    return `Menstruation vom ${formatDate(dayState.periodStart)} bis ${formatDate(dayState.periodEnd)}.`;
+  }
+
+  if (dayState.isOvulation) {
+    return `Eisprung ungefähr am ${formatDate(dayState.ovulationDay)}.`;
+  }
+
+  if (dayState.isFertile) {
+    return `Fruchtbares Fenster vom ${formatDate(dayState.fertileWindowStart)} bis ${formatDate(dayState.fertileWindowEnd)}.`;
+  }
+
+  return `Für den ${formatDate(day)} ist kein Zyklusereignis markiert.`;
+}
+
 export default function Calendar({
   anchorDate = new Date(),
   delayDays = 0,
   cycleProfile,
   onDayPress,
   selectedDate,
+  showSelectionCard = true,
 }) {
   const [internalSelectedDate, setInternalSelectedDate] = useState(null);
 
@@ -134,6 +179,10 @@ export default function Calendar({
     ? getDateKey(normalizeDate(activeSelectedDate))
     : null;
   const todayKey = getDateKey(normalizeDate(new Date()));
+  const selectedDay = activeSelectedDate ? normalizeDate(activeSelectedDate) : null;
+  const selectedDayState = selectedDay
+    ? getCycleStateForDate(selectedDay, cycleProfile)
+    : null;
 
   const handleDayPress = (day) => {
     if (selectedDate === undefined) {
@@ -143,40 +192,69 @@ export default function Calendar({
     onDayPress?.(day);
   };
 
+  const handleClearSelection = () => {
+    if (selectedDate === undefined) {
+      setInternalSelectedDate(null);
+      return;
+    }
+
+    onDayPress?.(null);
+  };
+
   return (
     <ScrollView
       style={styles.scroll}
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
-      <View style={styles.summaryCard}>
-        <Text style={styles.summaryLabel}>Monatsfenster</Text>
-        <Text style={styles.summaryTitle}>
-          {formatDate(startDate)} bis {formatDate(endDate)}
-        </Text>
-        <Text style={styles.summaryText}>{periodDays} Tage insgesamt</Text>
-        <Text style={styles.summaryText}>
-          Verzögerung: {delayDays >= 0 ? `+${delayDays}` : delayDays} Tage
-        </Text>
-        <View style={styles.legend}>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendSwatch, styles.legendMenstruation]} />
-            <Text style={styles.legendText}>Menstruation</Text>
-          </View>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendSwatch, styles.legendFertile]} />
-            <Text style={styles.legendText}>Fruchtbar</Text>
-          </View>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendSwatch, styles.legendOvulation]} />
-            <Text style={styles.legendText}>Eisprung</Text>
-          </View>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendSwatch, styles.legendDelayed]} />
-            <Text style={styles.legendText}>Verspätet</Text>
+      {!activeSelectedDate || !showSelectionCard ? (
+        <View style={styles.summaryCard}>
+          <Text style={styles.summaryLabel}>Monatsfenster</Text>
+          <Text style={styles.summaryTitle}>
+            {formatDate(startDate)} bis {formatDate(endDate)}
+          </Text>
+          <Text style={styles.summaryText}>{periodDays} Tage insgesamt</Text>
+          <Text style={styles.summaryText}>
+            Verzögerung: {delayDays >= 0 ? `+${delayDays}` : delayDays} Tage
+          </Text>
+          <View style={styles.legend}>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendSwatch, styles.legendMenstruation]} />
+              <Text style={styles.legendText}>Menstruation</Text>
+            </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendSwatch, styles.legendFertile]} />
+              <Text style={styles.legendText}>Fruchtbar</Text>
+            </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendSwatch, styles.legendOvulation]} />
+              <Text style={styles.legendText}>Eisprung</Text>
+            </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendSwatch, styles.legendDelayed]} />
+              <Text style={styles.legendText}>Verspätet</Text>
+            </View>
           </View>
         </View>
-      </View>
+      ) : (
+        <View style={styles.selectionCard}>
+          <View style={styles.selectionHeader}>
+            <View style={styles.selectionHeaderText}>
+              <Text style={styles.summaryLabel}>Ausgewählter Tag</Text>
+              <Text style={styles.selectionTitle}>{formatDate(selectedDay)}</Text>
+              <Text style={styles.selectionStatus}>
+                {getDayStatusLabel(selectedDayState, selectedKey === todayKey)}
+              </Text>
+            </View>
+            <Pressable onPress={handleClearSelection} style={styles.clearButton}>
+              <Text style={styles.clearButtonText}>Schließen</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.selectionDescription}>
+            {getDayStatusDescription(selectedDayState, selectedDay)}
+          </Text>
+        </View>
+      )}
 
       {sections.map((section) => {
         const firstDayIndex = section.days.length
@@ -223,7 +301,8 @@ export default function Calendar({
                         dayState?.type === "menstruation" &&
                           styles.dayRingMenstruation,
                         dayState?.type === "fertile" && styles.dayRingFertile,
-                        dayState?.type === "ovulation" && styles.dayRingOvulation,
+                        dayState?.type === "ovulation" &&
+                          styles.dayRingOvulation,
                         isDelayedStart && styles.dayRingDelayed,
                         isToday && styles.dayRingToday,
                         isSelected && styles.dayRingSelected,
@@ -266,6 +345,12 @@ const styles = StyleSheet.create({
     padding: 18,
     marginBottom: 16,
   },
+  selectionCard: {
+    backgroundColor: Colors.SURFACE,
+    borderRadius: 20,
+    padding: 18,
+    marginBottom: 16,
+  },
   summaryLabel: {
     fontSize: 13,
     fontWeight: "700",
@@ -284,6 +369,45 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.FONT.body,
     marginTop: 4,
+  },
+  selectionHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  selectionHeaderText: {
+    flex: 1,
+  },
+  selectionTitle: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: Colors.FONT.primary,
+    marginBottom: 6,
+  },
+  selectionStatus: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: Colors.BUTTON.primaryActive,
+  },
+  selectionDescription: {
+    fontSize: 14,
+    lineHeight: 21,
+    color: Colors.FONT.body,
+    marginTop: 10,
+  },
+  clearButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: Colors.BACKGROUND,
+    borderWidth: 1,
+    borderColor: Colors.BORDER,
+  },
+  clearButtonText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: Colors.FONT.primary,
   },
   legend: {
     flexDirection: "row",

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Home from "./app/screens/Home";
 import Games from "./app/screens/Games";
@@ -229,23 +230,27 @@ export default function App() {
 
   if (isLoadingProfile || !isFirebaseReady) {
     return (
-      <View style={styles.loadingScreen}>
-        <ActivityIndicator size="large" color={Colors.BUTTON.primaryActive} />
-        <Text style={styles.loadingText}>Fleev wird geladen...</Text>
-      </View>
+      <SafeAreaProvider>
+        <View style={styles.loadingScreen}>
+          <ActivityIndicator size="large" color={Colors.BUTTON.primaryActive} />
+          <Text style={styles.loadingText}>Fleev wird geladen...</Text>
+        </View>
+      </SafeAreaProvider>
     );
   }
 
   if (!profile) {
     if (!setupSkipped) {
       return (
-        <CycleSetup
-          onComplete={saveProfile}
-          onCancel={() => {
-            setSetupSkipped(true);
-            setActiveTab("Home");
-          }}
-        />
+        <SafeAreaProvider>
+          <CycleSetup
+            onComplete={saveProfile}
+            onCancel={() => {
+              setSetupSkipped(true);
+              setActiveTab("Home");
+            }}
+          />
+        </SafeAreaProvider>
       );
     }
   }
@@ -286,10 +291,12 @@ export default function App() {
   };
 
   return (
-    <View style={styles.container}>
-      <View style={styles.content}>{renderScreen()}</View>
-      <Navbar activeTab={activeTab} onTabPress={setActiveTab} />
-    </View>
+    <SafeAreaProvider>
+      <View style={styles.container}>
+        <View style={styles.content}>{renderScreen()}</View>
+        <Navbar activeTab={activeTab} onTabPress={setActiveTab} />
+      </View>
+    </SafeAreaProvider>
   );
 }
 

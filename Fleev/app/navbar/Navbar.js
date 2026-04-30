@@ -1,10 +1,13 @@
 import { View, StyleSheet } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import NavItem from "./Navitem";
 import { Colors } from "../util/Colors";
 
 export default function Navbar({ activeTab, onTabPress }) {
+  const insets = useSafeAreaInsets();
+
   return (
-    <View style={styles.navbar}>
+    <View style={[styles.navbar, { paddingBottom: 12 + insets.bottom }]}>
       <NavItem
         tabKey="Home"
         label="Start"
