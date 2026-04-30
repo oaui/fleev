@@ -17,6 +17,7 @@ import * as WebBrowser from "expo-web-browser";
 import * as Google from "expo-auth-session/providers/google";
 import {
   createSharedCycleRoom,
+  ensureUserRecord,
   joinSharedCycleRoom,
   makeInviteCode,
   leaveSharedCycleRoom,
@@ -29,23 +30,68 @@ import {
 
 WebBrowser.maybeCompleteAuthSession();
 
+function getEnvValue(name, fallback = null) {
+  if (typeof process === "undefined" || !process?.env) {
+    return fallback;
+  }
+
+  const value = process.env[name];
+  return value ?? fallback;
+}
+
 const GOOGLE_WEB_CLIENT_ID =
-  "751134276148-mqlhs0hrg5ksplh5l0e4dr1lufnkdit3.apps.googleusercontent.com";
-const GOOGLE_ANDROID_CLIENT_ID = null;
-const GOOGLE_IOS_CLIENT_ID = null;
+  getEnvValue(
+    "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID",
+    "751134276148-mqlhs0hrg5ksplh5l0e4dr1lufnkdit3.apps.googleusercontent.com",
+  ) ?? null;
+const GOOGLE_ANDROID_CLIENT_ID = getEnvValue(
+  "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID",
+  null,
+);
+const GOOGLE_IOS_CLIENT_ID = getEnvValue(
+  "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID",
+  null,
+);
+
+function getPlatformGoogleClientId() {
+  if (Platform.OS === "android") {
+    return GOOGLE_ANDROID_CLIENT_ID;
+  }
+
+  if (Platform.OS === "ios") {
+    return GOOGLE_IOS_CLIENT_ID;
+  }
+
+  return GOOGLE_WEB_CLIENT_ID;
+}
+
+function getReadableErrorMessage(error, fallbackMessage) {
+  const code = String(error?.code ?? "").toLowerCase();
+  const message = String(error?.message ?? "");
+
+  if (code.includes("permission-denied") || /permission denied/i.test(message)) {
+    return "Zugriff verweigert. Bitte Firebase Realtime Database Rules für gemeinsame Räume prüfen.";
+  }
+
+  return message || fallbackMessage;
+}
 
 function GoogleLoginButton() {
+  const nativeClientId = getPlatformGoogleClientId();
   const googleConfig = {
-    webClientId: GOOGLE_WEB_CLIENT_ID,
+    ...(GOOGLE_WEB_CLIENT_ID ? { webClientId: GOOGLE_WEB_CLIENT_ID } : {}),
+    ...(nativeClientId ? { clientId: nativeClientId } : {}),
     selectAccount: true,
-    ...(GOOGLE_ANDROID_CLIENT_ID
+    ...(Platform.OS === "android" && GOOGLE_ANDROID_CLIENT_ID
       ? { androidClientId: GOOGLE_ANDROID_CLIENT_ID }
       : {}),
-    ...(GOOGLE_IOS_CLIENT_ID ? { iosClientId: GOOGLE_IOS_CLIENT_ID } : {}),
+    ...(Platform.OS === "ios" && GOOGLE_IOS_CLIENT_ID
+      ? { iosClientId: GOOGLE_IOS_CLIENT_ID }
+      : {}),
   };
 
   const [googleRequest, googleResponse, promptGoogleSignIn] =
-    Google.useAuthRequest(googleConfig);
+    Google.useIdTokenAuthRequest(googleConfig);
 
   useEffect(() => {
     const handleGoogleResponse = async () => {
@@ -72,7 +118,7 @@ function GoogleLoginButton() {
       } catch (error) {
         Alert.alert(
           "Google Login fehlgeschlagen",
-          error?.message ?? "Unbekannter Fehler",
+          getReadableErrorMessage(error, "Unbekannter Fehler"),
         );
       }
     };
@@ -93,7 +139,7 @@ function GoogleLoginButton() {
     } catch (error) {
       Alert.alert(
         "Google Login fehlgeschlagen",
-        error?.message ?? "Unbekannter Fehler",
+        getReadableErrorMessage(error, "Unbekannter Fehler"),
       );
     }
   };
@@ -131,10 +177,17 @@ export default function Settings({
   const [isBusy, setIsBusy] = useState(false);
   const scrollRef = useRef(null);
   const delayInputY = useRef(null);
+  const nativeGoogleClientId = getPlatformGoogleClientId();
   const googleAuthAvailable =
     Platform.OS === "web"
       ? Boolean(GOOGLE_WEB_CLIENT_ID)
-      : Boolean(GOOGLE_ANDROID_CLIENT_ID && GOOGLE_IOS_CLIENT_ID);
+      : Boolean(nativeGoogleClientId);
+  const googleNoticeText =
+    Platform.OS === "android"
+      ? "Auf Android brauchst du eine Android Client ID in EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID."
+      : Platform.OS === "ios"
+        ? "Auf iOS brauchst du eine iOS Client ID in EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID."
+        : "Für Web brauchst du eine Web Client ID in EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID.";
 
   useEffect(() => {
     setDelayDays(`${cycleProfile?.manualDelayDays ?? 0}`);
@@ -257,6 +310,9 @@ export default function Settings({
 
     setIsBusy(true);
     try {
+      await ensureUserRecord(firebaseUser, {
+        sharedCycleCode: firebaseUserRecord?.sharedCycleCode ?? null,
+      });
       const code = makeInviteCode();
       await createSharedCycleRoom(
         code,
@@ -274,7 +330,10 @@ export default function Settings({
         "Der Code wurde erstellt und kann jetzt weitergegeben werden.",
       );
     } catch (error) {
-      Alert.alert("Erstellen fehlgeschlagen", error?.message ?? "Unbekannter Fehler");
+      Alert.alert(
+        "Erstellen fehlgeschlagen",
+        getReadableErrorMessage(error, "Unbekannter Fehler"),
+      );
     } finally {
       setIsBusy(false);
     }
@@ -295,6 +354,9 @@ export default function Settings({
 
     setIsBusy(true);
     try {
+      await ensureUserRecord(firebaseUser, {
+        sharedCycleCode: firebaseUserRecord?.sharedCycleCode ?? null,
+      });
       const room = await joinSharedCycleRoom(
         code,
         firebaseUser.uid,
@@ -308,7 +370,10 @@ export default function Settings({
 
       Alert.alert("Verbunden", "Du bist jetzt mit dem gemeinsamen Zyklus verbunden.");
     } catch (error) {
-      Alert.alert("Beitritt fehlgeschlagen", error?.message ?? "Unbekannter Fehler");
+      Alert.alert(
+        "Beitritt fehlgeschlagen",
+        getReadableErrorMessage(error, "Unbekannter Fehler"),
+      );
     } finally {
       setIsBusy(false);
     }
@@ -417,9 +482,7 @@ export default function Settings({
           ) : (
             <View style={styles.googleNotice}>
               <Text style={styles.googleNoticeTitle}>Google Login noch nicht komplett</Text>
-              <Text style={styles.googleNoticeText}>
-                Auf iOS brauchst du noch eine iOS Client ID aus der Google Cloud Console.
-              </Text>
+              <Text style={styles.googleNoticeText}>{googleNoticeText}</Text>
             </View>
           )}
 
